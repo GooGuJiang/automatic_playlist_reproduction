@@ -3,7 +3,7 @@
 本项目复现论文的两部分核心方法：
 
 1. **播放列表排序**：把曲目映射到欧氏特征空间，在完全图上运行 HAM-1、HAM-2 或基于最小生成树的 TSP 2-近似。
-2. **曲间过渡**：在两首歌的候选 downbeat 组合上计算音色、chroma、响度、人声、drop、section 六类代价，逐项 min-max 标准化后加权求和，选择总代价最小的过渡点；随后逐拍变速并做等功率交叉淡化。
+2. **曲间过渡**：在两首歌的候选 downbeat 组合上计算音色、chroma、响度、人声、drop、section 六类代价，逐项 min-max 标准化后加权求和，选择总代价最小的过渡点；随后逐拍变速、等功率交叉淡化，并对旧曲使用关闭低通、对新曲使用开启低通来掩盖切点与变速瑕疵。
 
 ## 与论文完全一致的部分
 
@@ -172,6 +172,71 @@ autodj-repro sequence audio/*.mp3 \
 - `dance`：提高 tempo 权重。
 
 `--seed best` 会遍历所有 seed，选路径代价最低者；论文原算法本身从“给定 seed”开始，因此严格对照实验应使用固定整数 seed。
+
+## 双向“朦胧 → 清晰”滤波过渡
+
+当前版本默认使用一对方向相反的低通滤波扫频：
+
+- **旧曲（Track 1）**：`16000 → 900 Hz`，逐渐变暗、变远、变朦胧；
+- **新曲（Track 2）**：`700 → 16000 Hz`，开始时朦胧，随后逐渐恢复完整高频和清晰度。
+
+新曲刚进入时，beat warping、拼接边界以及瞬态不一致最容易被听见。让它先以低通状态进入，再随着音量上升逐渐打开频谱，可以把这些瑕疵隐藏在较暗的声音中。两个滤波器只作用于重叠过渡区，不改变过渡区之外的原曲。
+
+默认命令已经同时启用两个方向的效果：
+
+```bash
+autodj-repro transition "1.flac" "2.flac" \
+  --beat-backend beat_this \
+  --output transition.wav
+```
+
+推荐的“遮瑕更强”设置：
+
+```bash
+autodj-repro transition "1.flac" "2.flac" \
+  --beat-backend beat_this \
+  --blur-end-hz 700 \
+  --blur-curve 0.60 \
+  --reveal-start-hz 450 \
+  --reveal-curve 1.45 \
+  --reveal-order 3 \
+  --output transition_masked.wav
+```
+
+较自然、较轻柔的设置：
+
+```bash
+autodj-repro transition "1.flac" "2.flac" \
+  --beat-backend beat_this \
+  --blur-end-hz 1500 \
+  --blur-curve 0.90 \
+  --blur-order 1 \
+  --reveal-start-hz 1400 \
+  --reveal-curve 0.90 \
+  --reveal-order 1 \
+  --output transition_soft.wav
+```
+
+参数含义：
+
+- `--reveal-start-hz` 越低，新曲刚进入时越闷，越能掩盖接缝；
+- `--reveal-curve` 大于 1 时，新曲保持朦胧的时间更长，后半段才明显变清晰；小于 1 时会更早打开；
+- `--reveal-order` 越大，开始阶段对高频的抑制越强；
+- `--reveal-end-hz` 控制过渡结束时恢复到多清晰，默认 16 kHz；
+- `--no-incoming-reveal` 只关闭新曲的反向效果；
+- `--no-outgoing-blur` 只关闭旧曲的朦胧效果。
+
+恢复普通等功率 crossfade：
+
+```bash
+autodj-repro transition "1.flac" "2.flac" \
+  --beat-backend beat_this \
+  --no-outgoing-blur \
+  --no-incoming-reveal \
+  --output transition_plain.wav
+```
+
+输出 JSON 会记录 `incoming_reveal`、`reveal_start_hz`、`reveal_end_hz`、`reveal_curve` 和 `reveal_order`，便于复现实验参数。
 
 ## 2. 选择并渲染一对曲目的过渡
 

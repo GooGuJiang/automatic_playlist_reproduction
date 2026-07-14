@@ -110,7 +110,23 @@ def _transition(args: argparse.Namespace) -> None:
         result = select_transition_points(
             track1, track2, n_beats=int(args.beats), weights=weights
         )
-    output = render_transition(track1, track2, result, args.output, sr=args.sr)
+    output = render_transition(
+        track1,
+        track2,
+        result,
+        args.output,
+        sr=args.sr,
+        outgoing_blur=args.outgoing_blur,
+        blur_start_hz=args.blur_start_hz,
+        blur_end_hz=args.blur_end_hz,
+        blur_curve=args.blur_curve,
+        blur_order=args.blur_order,
+        incoming_reveal=args.incoming_reveal,
+        reveal_start_hz=args.reveal_start_hz,
+        reveal_end_hz=args.reveal_end_hz,
+        reveal_curve=args.reveal_curve,
+        reveal_order=args.reveal_order,
+    )
     info = {
         "output": str(output),
         "track1_start": result.track1_start_time,
@@ -131,6 +147,16 @@ def _transition(args: argparse.Namespace) -> None:
         "track2_tempo_bpm": track2.tempo_bpm,
         "tempo_ratio": result.tempo_ratio,
         "auto_max_bars": result.auto_max_bars,
+        "outgoing_blur": args.outgoing_blur,
+        "blur_start_hz": args.blur_start_hz if args.outgoing_blur else None,
+        "blur_end_hz": args.blur_end_hz if args.outgoing_blur else None,
+        "blur_curve": args.blur_curve if args.outgoing_blur else None,
+        "blur_order": args.blur_order if args.outgoing_blur else None,
+        "incoming_reveal": args.incoming_reveal,
+        "reveal_start_hz": args.reveal_start_hz if args.incoming_reveal else None,
+        "reveal_end_hz": args.reveal_end_hz if args.incoming_reveal else None,
+        "reveal_curve": args.reveal_curve if args.incoming_reveal else None,
+        "reveal_order": args.reveal_order if args.incoming_reveal else None,
         "warning": (
             "Tempo difference is large; automatic mode shortened the transition. "
             "For best quality, sequence tracks with closer tempos."
@@ -226,6 +252,82 @@ def build_parser() -> argparse.ArgumentParser:
     )
     tr.add_argument("--output", required=True)
     tr.add_argument("--sr", type=int, default=44100)
+    blur_group = tr.add_mutually_exclusive_group()
+    blur_group.add_argument(
+        "--outgoing-blur",
+        dest="outgoing_blur",
+        action="store_true",
+        help="Progressively low-pass Track 1 during the crossfade (default)",
+    )
+    blur_group.add_argument(
+        "--no-outgoing-blur",
+        dest="outgoing_blur",
+        action="store_false",
+        help="Disable the outgoing muffled/blur effect",
+    )
+    tr.set_defaults(outgoing_blur=True)
+    tr.add_argument(
+        "--blur-start-hz",
+        type=float,
+        default=16000.0,
+        help="Outgoing low-pass cutoff at transition start",
+    )
+    tr.add_argument(
+        "--blur-end-hz",
+        type=float,
+        default=900.0,
+        help="Outgoing low-pass cutoff near transition end; lower is more muffled",
+    )
+    tr.add_argument(
+        "--blur-curve",
+        type=float,
+        default=0.70,
+        help="Filter sweep curve; lower than 1 makes the blur arrive earlier",
+    )
+    tr.add_argument(
+        "--blur-order",
+        type=int,
+        default=2,
+        help="Number of cascaded low-pass stages; higher is darker",
+    )
+    reveal_group = tr.add_mutually_exclusive_group()
+    reveal_group.add_argument(
+        "--incoming-reveal",
+        dest="incoming_reveal",
+        action="store_true",
+        help="Start Track 2 muffled, then gradually restore clarity (default)",
+    )
+    reveal_group.add_argument(
+        "--no-incoming-reveal",
+        dest="incoming_reveal",
+        action="store_false",
+        help="Disable the incoming inverse/opening filter",
+    )
+    tr.set_defaults(incoming_reveal=True)
+    tr.add_argument(
+        "--reveal-start-hz",
+        type=float,
+        default=700.0,
+        help="Incoming low-pass cutoff at transition start; lower hides more detail",
+    )
+    tr.add_argument(
+        "--reveal-end-hz",
+        type=float,
+        default=16000.0,
+        help="Incoming low-pass cutoff near transition end",
+    )
+    tr.add_argument(
+        "--reveal-curve",
+        type=float,
+        default=1.25,
+        help="Opening sweep curve; above 1 keeps Track 2 muffled longer",
+    )
+    tr.add_argument(
+        "--reveal-order",
+        type=int,
+        default=2,
+        help="Incoming low-pass stages; higher hides more high-frequency artifacts",
+    )
     tr.add_argument("--cost-plot")
     tr.add_argument("--cost-npz")
     tr.add_argument("--w-timbre", type=float, default=1.0)

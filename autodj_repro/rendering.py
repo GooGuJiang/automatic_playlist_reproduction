@@ -45,6 +45,106 @@ def _join_with_microfades(segments: list[np.ndarray], fade_samples: int) -> np.n
     return out
 
 
+def _apply_time_varying_lowpass(
+    signal: np.ndarray,
+    sr: int,
+    *,
+    start_hz: float,
+    end_hz: float,
+    curve: float,
+    order: int,
+) -> np.ndarray:
+    """Apply a logarithmic time-varying low-pass sweep.
+
+    ``start_hz`` may be above or below ``end_hz``. This allows the same DSP
+    core to implement both a closing filter on the outgoing track and an
+    opening filter on the incoming track.
+    """
+    x = np.asarray(signal, dtype=float)
+    if x.size == 0:
+        return x.copy()
+    if sr <= 0:
+        raise ValueError("sr must be positive")
+    if start_hz <= 0 or end_hz <= 0:
+        raise ValueError("filter cutoff frequencies must be positive")
+    if curve <= 0:
+        raise ValueError("filter curve must be positive")
+    if order < 1:
+        raise ValueError("filter order must be at least 1")
+
+    nyquist_safe = 0.45 * float(sr)
+    start = min(float(start_hz), nyquist_safe)
+    end = min(float(end_hz), nyquist_safe)
+    progress = np.linspace(0.0, 1.0, x.size, endpoint=True) ** float(curve)
+    cutoff = np.exp((1.0 - progress) * np.log(start) + progress * np.log(end))
+    pole = np.exp(-2.0 * np.pi * cutoff / float(sr))
+
+    y = x.copy()
+    for _ in range(int(order)):
+        filtered = np.empty_like(y)
+        state = float(y[0])
+        filtered[0] = state
+        for index in range(1, y.size):
+            coefficient = float(pole[index])
+            state = (1.0 - coefficient) * float(y[index]) + coefficient * state
+            filtered[index] = state
+        y = filtered
+    return y
+
+
+def _apply_progressive_lowpass(
+    signal: np.ndarray,
+    sr: int,
+    *,
+    start_hz: float = 16000.0,
+    end_hz: float = 900.0,
+    curve: float = 0.70,
+    order: int = 2,
+) -> np.ndarray:
+    """Make the outgoing track progressively darker/more muffled."""
+    start, end = float(start_hz), float(end_hz)
+    # Keep this public helper's historical closing-filter behavior.
+    if end > start:
+        start, end = end, start
+    return _apply_time_varying_lowpass(
+        signal,
+        sr,
+        start_hz=start,
+        end_hz=end,
+        curve=curve,
+        order=order,
+    )
+
+
+def _apply_progressive_reveal(
+    signal: np.ndarray,
+    sr: int,
+    *,
+    start_hz: float = 700.0,
+    end_hz: float = 16000.0,
+    curve: float = 1.25,
+    order: int = 2,
+) -> np.ndarray:
+    """Make the incoming track start blurred and gradually become clear.
+
+    The opening low-pass complements the outgoing closing filter. It hides
+    beat-warping and edit-boundary artifacts while the incoming track is
+    quiet, then restores the full spectrum as its crossfade gain increases.
+    ``curve > 1`` keeps the incoming track soft for longer before opening.
+    """
+    start, end = float(start_hz), float(end_hz)
+    if end < start:
+        start, end = end, start
+    return _apply_time_varying_lowpass(
+        signal,
+        sr,
+        start_hz=start,
+        end_hz=end,
+        curve=curve,
+        order=order,
+    )
+
+
 def _build_warped_transition_regions(
     y1: np.ndarray,
     y2: np.ndarray,
@@ -80,8 +180,25 @@ def render_transition(
     output_path: str | Path,
     sr: int = 44100,
     peak: float = 0.99,
+    *,
+    outgoing_blur: bool = True,
+    blur_start_hz: float = 16000.0,
+    blur_end_hz: float = 900.0,
+    blur_curve: float = 0.70,
+    blur_order: int = 2,
+    incoming_reveal: bool = True,
+    reveal_start_hz: float = 700.0,
+    reveal_end_hz: float = 16000.0,
+    reveal_curve: float = 1.25,
+    reveal_order: int = 2,
 ) -> Path:
-    """Render a beat-aligned, tempo-morphed equal-power crossfade."""
+    """Render a beat-aligned, tempo-morphed equal-power crossfade.
+
+    When ``outgoing_blur`` is enabled, Track 1 passes through a progressively
+    closing low-pass filter. When ``incoming_reveal`` is enabled, Track 2 uses
+    the inverse sweep: it starts muffled and gradually opens to full clarity.
+    Together they mask time-stretch and edit-boundary imperfections.
+    """
     y1, _ = load_audio(track1.path, sr=sr)
     y2, _ = load_audio(track2.path, sr=sr)
     i, j, n = (
@@ -94,6 +211,24 @@ def render_transition(
     )
     length = min(warped1.size, warped2.size)
     warped1, warped2 = warped1[:length], warped2[:length]
+    if outgoing_blur:
+        warped1 = _apply_progressive_lowpass(
+            warped1,
+            sr,
+            start_hz=blur_start_hz,
+            end_hz=blur_end_hz,
+            curve=blur_curve,
+            order=blur_order,
+        )
+    if incoming_reveal:
+        warped2 = _apply_progressive_reveal(
+            warped2,
+            sr,
+            start_hz=reveal_start_hz,
+            end_hz=reveal_end_hz,
+            curve=reveal_curve,
+            order=reveal_order,
+        )
     alpha = np.linspace(0.0, 1.0, length, endpoint=True)
     mixed = warped1 * np.cos(alpha * np.pi / 2.0) + warped2 * np.sin(alpha * np.pi / 2.0)
 

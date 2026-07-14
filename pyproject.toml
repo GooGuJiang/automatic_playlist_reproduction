@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "autodj-repro"
-version = "0.4.0"
+version = "0.6.0"
 description = "Open-source reproduction of Automatic Playlist Sequencing and Transitions"
 requires-python = ">=3.10"
 dependencies = [
